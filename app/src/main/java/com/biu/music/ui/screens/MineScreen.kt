@@ -155,7 +155,7 @@ fun MineScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // 通知权限：媒体通知是流体云胶囊 / 通知栏 / 锁屏控制的前提
+        // 通知权限：媒体通知是状态栏胶囊（流体云 / 灵动岛）/ 通知栏 / 锁屏控制的前提
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface1)) {
             Row(
                 Modifier.fillMaxWidth().clickable { openNotificationSettings(context) }
@@ -165,10 +165,10 @@ fun MineScreen(
                 Icon(Icons.Default.Notifications, null, tint = if (notifyEnabled) Blue else Pink, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("通知与流体云", color = TextMain, fontSize = 14.sp)
+                    Text("通知与流体云 / 灵动岛", color = TextMain, fontSize = 14.sp)
                     Text(
-                        if (notifyEnabled) "已开启 · 播放时显示在流体云胶囊、通知栏与锁屏"
-                        else "未开启 · 开启后才会在流体云胶囊和通知栏显示",
+                        if (notifyEnabled) "已开启 · 播放时显示在状态栏胶囊、通知栏与锁屏"
+                        else "未开启 · 开启后才会在状态栏胶囊和通知栏显示",
                         color = if (notifyEnabled) TextDim else Pink,
                         fontSize = 11.sp,
                     )

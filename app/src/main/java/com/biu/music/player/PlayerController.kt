@@ -180,7 +180,7 @@ object PlayerController {
         _openPlayerTick.value = 0
     }
 
-    /** 通知权限被关闭时提示一次：没有通知就没有媒体会话卡片，流体云胶囊也不会出现 */
+    /** 通知权限被关闭时提示一次：没有通知就没有媒体会话卡片，状态栏胶囊（流体云 / 灵动岛）也不会出现 */
     private fun hintIfNotificationsDisabled() {
         if (permissionHintShown) return
         val ctx = appContext ?: return
@@ -188,7 +188,7 @@ object PlayerController {
         if (!enabled) {
             permissionHintShown = true
             runCatching {
-                Toast.makeText(ctx, "通知权限未开启，开启后可在流体云 / 通知栏显示并控制播放", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, "通知权限未开启，开启后才会在状态栏胶囊和通知栏显示并控制播放", Toast.LENGTH_LONG).show()
             }
         }
     }

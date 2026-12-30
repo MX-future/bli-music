@@ -2,6 +2,7 @@ package com.biu.music.data
 
 import com.biu.music.core.ApiException
 import com.biu.music.core.Net
+import com.biu.music.core.QualityMode
 import com.biu.music.core.asArr
 import com.biu.music.core.asObj
 import com.biu.music.core.fixUrl
@@ -359,18 +360,22 @@ object BiliApi {
         )
     }
 
-    /** 拉取 DASH 音频流，按 无损 FLAC > 杜比 > 码率降序 排列 */
-    suspend fun audioCandidates(bvid: String, cid: Long): List<AudioCandidate> {
+    /**
+     * 拉取 DASH 音频流，按音质优先度 [mode] 排序（候选顺序即失败时的降级顺序）：
+     * - 无损优先：FLAC > 杜比 > 码率降序 AAC
+     * - 高品优先：杜比 > 码率降序 AAC（跳过 FLAC）
+     * - 省流优先：码率升序 AAC（跳过 FLAC / 杜比）
+     */
+    suspend fun audioCandidates(bvid: String, cid: Long, mode: Int = QualityMode.get()): List<AudioCandidate> {
         val res = Net.getJson(
             "$API/x/player/wbi/playurl",
             mapOf("bvid" to bvid, "cid" to cid.toString(), "fnval" to "4048", "fnver" to "0", "fourk" to "1"),
             wbi = true,
         ).ok()
         val dash = res.obj("data")?.obj("dash") ?: return emptyList()
-        val out = ArrayList<AudioCandidate>(6)
-        dash.obj("flac")?.obj("audio")?.let { a -> candidate(a, "无损 FLAC")?.let { out.add(it) } }
-        dash.obj("dolby")?.objs("audio")?.firstOrNull()?.let { a -> candidate(a, "杜比全景声")?.let { out.add(it) } }
-        dash.objs("audio").sortedByDescending { it.long("bandwidth") }.forEach { a ->
+        val flac = dash.obj("flac")?.obj("audio")?.let { candidate(it, "无损 FLAC") }
+        val dolby = dash.obj("dolby")?.objs("audio")?.firstOrNull()?.let { candidate(it, "杜比全景声") }
+        val aac = dash.objs("audio").mapNotNull { a ->
             val codecs = a.str("codecs").lowercase()
             val bw = a.long("bandwidth")
             val label = when {
@@ -379,9 +384,13 @@ object BiliApi {
                 bw >= 130_000 -> "132K"
                 else -> "64K"
             }
-            candidate(a, label)?.let { out.add(it) }
+            candidate(a, label)
+        }.sortedByDescending { it.bandwidth }
+        return when (mode) {
+            QualityMode.SAVER -> aac.sortedBy { it.bandwidth }.ifEmpty { listOfNotNull(flac, dolby) }
+            QualityMode.HIGH -> (listOfNotNull(dolby) + aac).ifEmpty { listOfNotNull(flac) }
+            else -> listOfNotNull(flac, dolby) + aac
         }
-        return out
     }
 
     /** 歌词：来自 /x/player/wbi/v2 的字幕列表（多为 AI 字幕） */

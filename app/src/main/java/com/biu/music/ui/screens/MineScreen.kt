@@ -26,10 +26,15 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,8 +58,10 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.biu.music.BuildConfig
 import com.biu.music.core.NetImage
 import com.biu.music.core.Prefs
+import com.biu.music.core.QualityMode
 import com.biu.music.core.faceThumb
 import com.biu.music.data.UserInfo
+import com.biu.music.player.AudioResolver
 import com.biu.music.ui.components.BiuIcons
 import com.biu.music.ui.theme.Blue
 import com.biu.music.ui.theme.Pink
@@ -76,6 +83,14 @@ fun MineScreen(
     onOpenLater: () -> Unit,
 ) {
     var reportHistory by remember { mutableStateOf(Prefs.getBool("report_history", true)) }
+    var qualityMode by remember { mutableStateOf(QualityMode.get()) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    val selectQuality: (Int) -> Unit = { m ->
+        qualityMode = m
+        QualityMode.set(m)
+        AudioResolver.clear()
+        showQualityDialog = false
+    }
     val context = LocalContext.current
     var notifyEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -167,6 +182,29 @@ fun MineScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        // 音质优先度：决定音频流候选顺序（无损 / 高品 / 省流）
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface1)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { showQualityDialog = true }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Settings, null, tint = Blue, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("音质优先度", color = TextMain, fontSize = 14.sp)
+                    Text(
+                        "${QualityMode.label(qualityMode)} · ${QualityMode.summary(qualityMode)}",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                    )
+                }
+                Icon(Icons.Default.KeyboardArrowRight, null, tint = TextDim, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface1)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -212,6 +250,41 @@ fun MineScreen(
         }
 
         Spacer(Modifier.height(bottomPad))
+    }
+
+    if (showQualityDialog) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            containerColor = Surface2,
+            title = { Text("音质优先度", color = TextMain) },
+            text = {
+                Column {
+                    Text("切换后对新播放的歌曲生效，当前播放不受影响。", color = TextSub, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    for (m in 0 until QualityMode.COUNT) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { selectQuality(m) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = qualityMode == m,
+                                onClick = { selectQuality(m) },
+                                colors = RadioButtonDefaults.colors(selectedColor = Pink, unselectedColor = TextSub),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(QualityMode.label(m), color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(QualityMode.detail(m), color = TextDim, fontSize = 11.sp, lineHeight = 15.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityDialog = false }) { Text("关闭", color = Pink) }
+            },
+        )
     }
 }
 

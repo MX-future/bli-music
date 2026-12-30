@@ -1,6 +1,7 @@
 package com.biu.music.player
 
 import com.biu.music.core.ApiException
+import com.biu.music.core.QualityMode
 import com.biu.music.data.AudioCandidate
 import com.biu.music.data.BiliApi
 import com.biu.music.data.VideoInfo
@@ -17,17 +18,20 @@ object AudioResolver {
 
     suspend fun resolve(bvid: String, force: Boolean = false): Resolved {
         val now = System.currentTimeMillis()
-        val c = cache[bvid]
+        // 缓存键带上音质优先度：切换设置后不会命中旧档位的候选列表
+        val mode = QualityMode.get()
+        val key = "$bvid#$mode"
+        val c = cache[key]
         if (!force && c != null && c.expireAt > now && c.resolved.candidates.isNotEmpty()) return c.resolved
 
         val info = if (!force) infoCache[bvid] ?: BiliApi.view(bvid).also { infoCache[bvid] = it }
         else BiliApi.view(bvid).also { infoCache[bvid] = it }
 
-        val cands = BiliApi.audioCandidates(bvid, info.cid)
+        val cands = BiliApi.audioCandidates(bvid, info.cid, mode)
         if (cands.isEmpty()) throw ApiException(-1, "未获取到音频流（可能需要登录或该稿件无音频）")
 
         val r = Resolved(info, cands)
-        cache[bvid] = CacheEntry(r, computeExpire(cands))
+        cache[key] = CacheEntry(r, computeExpire(cands))
         return r
     }
 

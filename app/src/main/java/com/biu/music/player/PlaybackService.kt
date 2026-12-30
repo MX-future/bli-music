@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -60,7 +62,7 @@ class PlaybackService : MediaSessionService() {
         )
 
         player = p
-        session = MediaSession.Builder(this, p)
+        session = MediaSession.Builder(this, SessionPlayer(p))
             .setSessionActivity(openApp)
             .build()
 
@@ -87,6 +89,38 @@ class PlaybackService : MediaSessionService() {
         player?.release()
         player = null
         super.onDestroy()
+    }
+
+    /**
+     * 会话播放器包装。应用自己维护播放队列，ExoPlayer 里始终只有当前这一首，
+     * 只有一首且未开启循环时 hasNextMediaItem() 为 false，ExoPlayer 就不会声明 COMMAND_SEEK_TO_NEXT，
+     * 媒体会话的 PlaybackState 里因此缺少 ACTION_SKIP_TO_NEXT，系统媒体控件（流体云展开面板、锁屏、蓝牙设备）
+     * 只会显示“上一曲”而不会显示“下一曲”。
+     * 这里显式补上上一曲 / 下一曲能力，并把系统下发的切换命令转回 PlayerController 的队列逻辑。
+     */
+    @OptIn(UnstableApi::class)
+    private class SessionPlayer(player: Player) : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands {
+            val base = super.getAvailableCommands()
+            // 没有加载媒体（时间线为空）时不额外声明，避免空会话也暴露切歌按钮
+            if (!base.contains(Player.COMMAND_SEEK_TO_PREVIOUS)) return base
+            return base.buildUpon()
+                .addAll(
+                    Player.COMMAND_SEEK_TO_PREVIOUS,
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_NEXT,
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                )
+                .build()
+        }
+
+        override fun seekToNext() = PlayerController.next()
+
+        override fun seekToNextMediaItem() = PlayerController.next()
+
+        override fun seekToPrevious() = PlayerController.prev()
+
+        override fun seekToPreviousMediaItem() = PlayerController.prev()
     }
 
     companion object {

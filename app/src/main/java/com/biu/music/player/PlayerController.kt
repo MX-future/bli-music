@@ -10,6 +10,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.biu.music.BuildConfig
 import com.biu.music.core.ImgLoader
 import com.biu.music.core.Prefs
 import com.biu.music.data.AudioCandidate
@@ -74,6 +75,7 @@ object PlayerController {
     private var candIndex = 0
     private var currentDurationSec = 0
     private var currentArtwork: ByteArray? = null
+    private var demoArtwork: ByteArray? = null
     private var loadJob: Job? = null
     private var retryCount = 0
     private var pendingPlay = false
@@ -384,6 +386,19 @@ object PlayerController {
         PlayReporter.reset()
 
         loadJob = scope.launch {
+            // 调试自检：本地测试曲目不访问网络，直接用缓存里的静音 WAV 走完整播放 / 切歌链路
+            if (BuildConfig.DEBUG && track.bvid.startsWith("BVdemo")) {
+                val wav = appContext?.let { java.io.File(it.cacheDir, "demo_silence.wav") }
+                if (wav != null && wav.exists()) {
+                    currentArtwork = demoArtwork
+                    candidates = emptyList()
+                    candIndex = 0
+                    retryCount = 0
+                    _loading.value = false
+                    prepare(AudioCandidate(Uri.fromFile(wav).toString(), emptyList(), "demo", 0, "本地测试"), 0L)
+                    return@launch
+                }
+            }
             val artDeferred = async { runCatching { ImgLoader.artworkBytes(track.cover) }.getOrNull() }
             try {
                 val resolved = AudioResolver.resolve(track.bvid, force = false)
@@ -511,23 +526,17 @@ object PlayerController {
             buf.put("data".toByteArray()).putInt(dataLen)
             java.io.FileOutputStream(wav).use { it.write(buf.array()) }
         }
-        val track = Track(bvid = "BVdemo", title = "测试歌曲 · 流体云", author = "bli音乐", cover = "", duration = 180)
-        _queue.value = listOf(track)
+        val track = Track(bvid = "BVdemo1", title = "测试歌曲 A · 流体云", author = "bli音乐", cover = "", duration = 180)
+        val track2 = Track(bvid = "BVdemo2", title = "测试歌曲 B · 流体云", author = "bli音乐", cover = "", duration = 180)
+        _queue.value = listOf(track, track2)
         _index.value = 0
         _duration.value = 180_000L
         _error.value = null
         _loading.value = false
         _quality.value = "本地测试"
-        currentArtwork = art
+        demoArtwork = art
         ensureService()
-        scope.launch {
-            var waited = 0
-            while (player == null && waited < 3000) {
-                delay(100)
-                waited += 100
-            }
-            prepare(AudioCandidate(Uri.fromFile(wav).toString(), emptyList(), "demo", 0, "本地测试"), 0L)
-        }
+        loadAndPlay(auto = false)
     }
 
     private fun handleError(error: PlaybackException) {

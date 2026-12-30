@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,15 @@ fun AppRoot() {
     var searchSeed by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val current = stack.last()
+
+    // 点击流体云胶囊 / 通知栏媒体卡片 → 直接打开全屏播放器
+    val openPlayerTick by PlayerController.openPlayerTick.collectAsState()
+    LaunchedEffect(openPlayerTick) {
+        if (openPlayerTick > 0) {
+            PlayerController.consumeOpenPlayer()
+            if (PlayerController.currentTrack != null) playerOpen = true
+        }
+    }
 
     fun push(s: Screen) { stack = stack + s }
     fun pop() { if (stack.size > 1) stack = stack.dropLast(1) }

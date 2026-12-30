@@ -64,6 +64,36 @@ object ImgLoader {
         bmp
     }
 
+    private val artMem = LruCache<String, ByteArray>(48)
+
+    /**
+     * 读取封面并压缩为 JPEG 字节，用于 MediaMetadata.artworkData。
+     * 系统通知栏、ColorOS 流体云胶囊 / 锁屏封面只认媒体会话里的位图数据，不一定会去加载 artworkUri。
+     */
+    suspend fun artworkBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (url.isEmpty()) return@withContext null
+        artMem.get(url)?.let { return@withContext it }
+        val raw = download(url) ?: return@withContext null
+        val bytes = runCatching {
+            val bmp = decode(raw, 512) ?: return@runCatching raw
+            val maxSide = maxOf(bmp.width, bmp.height)
+            val scaled = if (maxSide > 512) {
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * 512f / maxSide).toInt().coerceAtLeast(1),
+                    (bmp.height * 512f / maxSide).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else bmp
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            out.toByteArray()
+        }.getOrNull() ?: raw
+        val result = if (bytes.isEmpty() || bytes.size > 800_000) raw else bytes
+        artMem.put(url, result)
+        result
+    }
+
     private fun download(url: String): ByteArray? {
         val candidates = ArrayList<String>(2)
         candidates.add(url)

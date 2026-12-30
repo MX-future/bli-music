@@ -1,5 +1,9 @@
 package com.biu.music.ui.screens
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -20,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -36,11 +41,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.biu.music.BuildConfig
 import com.biu.music.core.NetImage
 import com.biu.music.core.Prefs
@@ -67,6 +76,11 @@ fun MineScreen(
     onOpenLater: () -> Unit,
 ) {
     var reportHistory by remember { mutableStateOf(Prefs.getBool("report_history", true)) }
+    val context = LocalContext.current
+    var notifyEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notifyEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).clipToBounds()
@@ -126,6 +140,33 @@ fun MineScreen(
 
         Spacer(Modifier.height(14.dp))
 
+        // 通知权限：媒体通知是流体云胶囊 / 通知栏 / 锁屏控制的前提
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface1)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { openNotificationSettings(context) }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Notifications, null, tint = if (notifyEnabled) Blue else Pink, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("通知与流体云", color = TextMain, fontSize = 14.sp)
+                    Text(
+                        if (notifyEnabled) "已开启 · 播放时显示在流体云胶囊、通知栏与锁屏"
+                        else "未开启 · 开启后才会在流体云胶囊和通知栏显示",
+                        color = if (notifyEnabled) TextDim else Pink,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (!notifyEnabled) {
+                    Text("去开启", color = Pink, fontSize = 12.sp)
+                }
+                Icon(Icons.Default.KeyboardArrowRight, null, tint = TextDim, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface1)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -171,6 +212,23 @@ fun MineScreen(
         }
 
         Spacer(Modifier.height(bottomPad))
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
 }
 

@@ -5,12 +5,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import com.biu.music.player.PlaybackService
+import com.biu.music.player.PlayerController
 import com.biu.music.ui.AppRoot
 import com.biu.music.ui.theme.BiuTheme
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +32,32 @@ class MainActivity : ComponentActivity() {
         // 提前拉起播放服务（进程内单例，UI 直接控制 ExoPlayer）
         runCatching { startService(Intent(this, PlaybackService::class.java)) }
         requestNotificationPermission()
+        handleIntent(intent)
         setContent {
             BiuTheme { AppRoot() }
         }
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { com.biu.music.data.UserStore.refresh() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /** 处理来自通知 / 流体云胶囊的点击（打开全屏播放器）以及调试自检指令 */
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false)) {
+            intent.removeExtra(PlaybackService.EXTRA_OPEN_PLAYER)
+            PlayerController.requestOpenPlayer()
+        }
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("demo_play", false)) {
+            intent.removeExtra("demo_play")
+            PlayerController.init(applicationContext)
+            Handler(Looper.getMainLooper()).postDelayed({ PlayerController.playLocalDemo(applicationContext) }, 1200)
         }
     }
 

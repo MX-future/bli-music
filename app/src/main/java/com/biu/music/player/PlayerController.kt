@@ -2,10 +2,15 @@ package com.biu.music.player
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.biu.music.core.ImgLoader
 import com.biu.music.core.Prefs
 import com.biu.music.data.AudioCandidate
 import com.biu.music.data.BiliApi
@@ -17,12 +22,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -57,14 +64,20 @@ object PlayerController {
     private val _lyricsLoading = MutableStateFlow(false)
     val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
 
+    /** 点击流体云胶囊 / 通知栏媒体卡片时，请求打开全屏播放器（递增的请求序号，0 表示已消费） */
+    private val _openPlayerTick = MutableStateFlow(0L)
+    val openPlayerTick: StateFlow<Long> = _openPlayerTick.asStateFlow()
+
     private var player: ExoPlayer? = null
     private var appContext: Context? = null
     private var candidates: List<AudioCandidate> = emptyList()
     private var candIndex = 0
     private var currentDurationSec = 0
+    private var currentArtwork: ByteArray? = null
     private var loadJob: Job? = null
     private var retryCount = 0
     private var pendingPlay = false
+    private var permissionHintShown = false
 
     val currentTrack: Track?
         get() = _queue.value.getOrNull(_index.value)
@@ -157,11 +170,33 @@ object PlayerController {
         runCatching { ctx.startService(Intent(ctx, PlaybackService::class.java)) }
     }
 
+    fun requestOpenPlayer() {
+        _openPlayerTick.value = _openPlayerTick.value + 1
+    }
+
+    fun consumeOpenPlayer() {
+        _openPlayerTick.value = 0
+    }
+
+    /** 通知权限被关闭时提示一次：没有通知就没有媒体会话卡片，流体云胶囊也不会出现 */
+    private fun hintIfNotificationsDisabled() {
+        if (permissionHintShown) return
+        val ctx = appContext ?: return
+        val enabled = runCatching { NotificationManagerCompat.from(ctx).areNotificationsEnabled() }.getOrDefault(true)
+        if (!enabled) {
+            permissionHintShown = true
+            runCatching {
+                Toast.makeText(ctx, "通知权限未开启，开启后可在流体云 / 通知栏显示并控制播放", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     // ---------------- 队列操作 ----------------
 
     fun playQueue(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
         ensureService()
+        hintIfNotificationsDisabled()
         val list = if (tracks.size > 300) tracks.subList(0, 300).toList() else tracks
         val idx = startIndex.coerceIn(0, list.lastIndex)
         _queue.value = list
@@ -173,6 +208,7 @@ object PlayerController {
     /** 播放单曲：已在队列中则跳转，否则插入到当前之后 */
     fun playTrack(track: Track) {
         ensureService()
+        hintIfNotificationsDisabled()
         val q = _queue.value.toMutableList()
         val existing = q.indexOfFirst { it.bvid == track.bvid }
         if (existing >= 0) {
@@ -344,9 +380,11 @@ object PlayerController {
         _position.value = 0L
         currentDurationSec = track.duration
         _duration.value = track.duration * 1000L
+        currentArtwork = null
         PlayReporter.reset()
 
         loadJob = scope.launch {
+            val artDeferred = async { runCatching { ImgLoader.artworkBytes(track.cover) }.getOrNull() }
             try {
                 val resolved = AudioResolver.resolve(track.bvid, force = false)
                 if (!isActive) return@launch
@@ -354,17 +392,26 @@ object PlayerController {
                 currentDurationSec = info.duration.takeIf { it > 0 } ?: track.duration
                 _duration.value = currentDurationSec * 1000L
                 updateTrackMeta(info)
+                val t = currentTrack ?: track
+                val artUrl = t.cover.ifEmpty { track.cover }
+                var art: ByteArray? = withTimeoutOrNull(1800) { artDeferred.await() }
+                if (art == null && artUrl.isNotEmpty() && artUrl != track.cover) {
+                    art = withTimeoutOrNull(1500) { runCatching { ImgLoader.artworkBytes(artUrl) }.getOrNull() }
+                }
+                currentArtwork = art
                 candidates = resolved.candidates
                 candIndex = 0
                 retryCount = 0
                 _loading.value = false
                 prepare(candidates[0], 0L)
-                val t = currentTrack ?: track
-                PlayReporter.begin(t, info)
-                loadLyrics(track.bvid, info.cid)
+                val nt = currentTrack ?: track
+                PlayReporter.begin(nt, info)
+                loadLyrics(nt.bvid, info.cid)
             } catch (e: CancellationException) {
+                artDeferred.cancel()
                 throw e
             } catch (e: Exception) {
+                artDeferred.cancel()
                 _loading.value = false
                 _error.value = e.message ?: "加载失败"
                 if (auto && _queue.value.size > 1) {
@@ -398,15 +445,89 @@ object PlayerController {
         }
     }
 
+    /**
+     * 构建媒体会话元数据：标题 / 歌手 / 封面位图。
+     * 系统媒体卡片、锁屏播放器、ColorOS 流体云胶囊（灵动岛）都从这里读取展示内容；
+     * 封面必须通过 artworkData 传位图，ColorOS 不会主动去加载 artworkUri。
+     */
+    private fun buildMetadata(track: Track, artwork: ByteArray?): MediaMetadata {
+        val title = track.title.ifEmpty { "未知歌曲" }
+        val b = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(track.author.ifEmpty { "未知歌手" })
+            .setAlbumTitle("bli音乐")
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setIsPlayable(true)
+        if (artwork != null && artwork.isNotEmpty()) {
+            b.setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        } else if (track.cover.isNotEmpty()) {
+            b.setArtworkUri(Uri.parse(track.cover))
+        }
+        return b.build()
+    }
+
     private fun prepare(c: AudioCandidate, seekMs: Long) {
         val p = player ?: return
         val track = currentTrack ?: return
         _quality.value = c.label
-        val item = MediaItem.Builder().setUri(c.url).setMediaId(track.bvid).build()
+        val item = MediaItem.Builder()
+            .setUri(c.url)
+            .setMediaId(track.bvid)
+            .setMediaMetadata(buildMetadata(track, currentArtwork))
+            .build()
         p.setMediaItem(item)
         p.prepare()
         if (seekMs > 0) p.seekTo(seekMs)
         p.playWhenReady = true
+    }
+
+    /**
+     * 调试自检：用本地生成的静音 WAV + 内置封面走完整播放链路，
+     * 用来在真机上验证媒体通知 / ColorOS 流体云胶囊（仅 debug 包通过 Intent 触发，release 会被 R8 移除）。
+     */
+    fun playLocalDemo(context: Context) {
+        val art = runCatching {
+            val size = 512
+            val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            paint.shader = android.graphics.LinearGradient(
+                0f, 0f, size.toFloat(), size.toFloat(),
+                intArrayOf(0xFFFB7299.toInt(), 0xFF8B5CF6.toInt(), 0xFF23ADE5.toInt()),
+                null, android.graphics.Shader.TileMode.CLAMP,
+            )
+            c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+            out.toByteArray()
+        }.getOrNull()
+        val wav = java.io.File(context.cacheDir, "demo_silence.wav")
+        runCatching {
+            val sr = 44100
+            val dataLen = sr * 180 * 2
+            val buf = java.nio.ByteBuffer.allocate(44 + dataLen).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            buf.put("RIFF".toByteArray()).putInt(36 + dataLen).put("WAVE".toByteArray())
+            buf.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1).putInt(sr).putInt(sr * 2).putShort(2).putShort(16)
+            buf.put("data".toByteArray()).putInt(dataLen)
+            java.io.FileOutputStream(wav).use { it.write(buf.array()) }
+        }
+        val track = Track(bvid = "BVdemo", title = "测试歌曲 · 流体云", author = "bli音乐", cover = "", duration = 180)
+        _queue.value = listOf(track)
+        _index.value = 0
+        _duration.value = 180_000L
+        _error.value = null
+        _loading.value = false
+        _quality.value = "本地测试"
+        currentArtwork = art
+        ensureService()
+        scope.launch {
+            var waited = 0
+            while (player == null && waited < 3000) {
+                delay(100)
+                waited += 100
+            }
+            prepare(AudioCandidate(Uri.fromFile(wav).toString(), emptyList(), "demo", 0, "本地测试"), 0L)
+        }
     }
 
     private fun handleError(error: PlaybackException) {
